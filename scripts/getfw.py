@@ -15,8 +15,23 @@ from pathlib import Path
 ATH10K_BOARD_FILE = "bdwlan.b58"
 ATH10K_BOARD_NAME = "bus=snoc,qmi-board-id=ff,qmi-chip-id=30224"
 
-PATH_PLATFORM = "msft/surface/pro-x-sq2"
+# Firmware directory used by the upstream device trees (relative to 'qcom/'),
+# where {model} is the device codename (see MODELS below).
+PATH_PLATFORM = "sc8180x/microsoft/{model}"
+
+# Firmware directory used by older (linux-surface) device trees. We provide a
+# symlink to PATH_PLATFORM for compatibility.
+PATH_PLATFORM_LEGACY = "msft/surface/pro-x-sq2"
+
 PATH_VENUS = "venus-5.2"
+
+# Surface Pro X models (codename -> description). All models share the same
+# Windows driver packages, so the firmware files are the same.
+MODELS = {
+    "cambria": "Surface Pro X (SQ1)",
+    "carina": "Surface Pro X (SQ2)",
+    "caspar": "Surface Pro X (SQ2, Wi-Fi only)",
+}
 
 PATH_WDSFR = "Windows/System32/DriverStore/FileRepository"
 PATH_THIRDPARTY = Path(__file__).parent / 'third-party'
@@ -63,7 +78,10 @@ class Firmware:
 
     def __init__(self, name, target_directory):
         self.name = name
-        self.target_directory = Path(target_directory)
+        self.target_directory = target_directory
+
+    def _target_directory(self, args):
+        return Path(self.target_directory.format(platform=args.path_platform))
 
     def get(self, log, args):
         raise NotImplementedError()
@@ -85,14 +103,18 @@ class WindowsDriverFirmware(Firmware):
 
     def get(self, log, args):
         base = self._find_source_directory(args)
+        if base is None:
+            raise Exception(f"driver package '{self.source_directory}' not found in '{args.path_wdsfr}'")
+
+        tdir = self._target_directory(args)
 
         for s, t in self.files.items():
             src = base / s
-            tgt = args.path_out / self.target_directory / t
+            tgt = args.path_out / tdir / t
 
             tgt.parent.mkdir(parents=True, exist_ok=True)
 
-            log.info(f"copying '{src}' to '{self.target_directory / t}'")
+            log.info(f"copying '{src}' to '{tdir / t}'")
             shutil.copy(src, tgt)
 
 
@@ -106,13 +128,15 @@ class DownloadFirmware(Firmware):
         self.files = Firmware._filemap(files)
 
     def get(self, log, args):
+        tdir = self._target_directory(args)
+
         for s, t in self.files.items():
             src = f"{self.source_url}/{s}"
-            tgt = args.path_out / self.target_directory / t
+            tgt = args.path_out / tdir / t
 
             tgt.parent.mkdir(parents=True, exist_ok=True)
 
-            log.info(f"downloading '{src}' to '{self.target_directory / t}'")
+            log.info(f"downloading '{src}' to '{tdir / t}'")
             urllib.request.urlretrieve(src, tgt)
 
 
@@ -127,7 +151,7 @@ class Patch:
 
 def patch_venus_extract(log, args):
     pil_splitter = PATH_THIRDPARTY / "qcom-mbn-tools" / "pil-splitter.py"
-    mbn_venus = args.path_out / 'qcom' / PATH_PLATFORM / 'qcvss8180.mbn'
+    mbn_venus = args.path_out / 'qcom' / args.path_platform / 'qcvss8180.mbn'
     dir_venus = args.path_out / 'qcom' / PATH_VENUS
 
     dir_venus.mkdir(parents=True, exist_ok=True)
@@ -214,9 +238,29 @@ def patch_qca_bt_symlinks(log, args):
         link.symlink_to(file)
 
 
+def patch_legacy_platform_symlink(log, args):
+    """
+    Older (linux-surface) device trees load the firmware from
+    'qcom/msft/surface/pro-x-sq2'. Symlink that to the new directory so that
+    both old and new kernels work.
+    """
+
+    link = args.path_out / 'qcom' / PATH_PLATFORM_LEGACY
+    target = os.path.relpath(args.path_out / 'qcom' / args.path_platform, link.parent)
+
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() or link.is_file():
+        link.unlink()
+    elif link.exists():
+        shutil.rmtree(link)
+
+    log.info(f"linking 'qcom/{PATH_PLATFORM_LEGACY}' to '{target}'")
+    link.symlink_to(target)
+
+
 sources = [
     # PD Maps for pd-mapper.service
-    DownloadFirmware("pd-maps", f"qcom/{PATH_PLATFORM}", f"{URL_AARCH64_FIRMWARE_REPO}/qcom/{PATH_PLATFORM}", [
+    DownloadFirmware("pd-maps", "qcom/{platform}", f"{URL_AARCH64_FIRMWARE_REPO}/qcom/{PATH_PLATFORM.format(model='carina')}", [
         "adspr.jsn",
         "adspua.jsn",
         "cdspr.jsn",
@@ -242,13 +286,13 @@ sources = [
         "a680_gmu.bin",
         "a680_sqe.fw",
     ]),
-    WindowsDriverFirmware("gpu/vendor", f"qcom/{PATH_PLATFORM}", "qcdx8180", [
+    WindowsDriverFirmware("gpu/vendor", "qcom/{platform}", "qcdx8180", [
         "qcdxkmsuc8180.mbn",
         "qcvss8180.mbn",
     ]),
 
     # WLAN
-    WindowsDriverFirmware("wlan/vendor", f"qcom/{PATH_PLATFORM}", "qcwlan8180", [
+    WindowsDriverFirmware("wlan/vendor", "qcom/{platform}", "qcwlan8180", [
         "wlanmdsp.mbn",
     ]),
     WindowsDriverFirmware("wlan/ath10k/board", "ath10k/WCN3990/hw1.0/boards", "qcwlan8180", [
@@ -269,7 +313,7 @@ sources = [
     ]),
 
     # MCFG (file map based on inf contents)
-    WindowsDriverFirmware("mcfg", f"qcom/{PATH_PLATFORM}", "surfaceprox_mcfg", {
+    WindowsDriverFirmware("mcfg", "qcom/{platform}", "surfaceprox_mcfg", {
         "MCFG/MCFG.1": "modem_pr/mcfg/configs/mcfg_sw/oem_sw.txt",
         "MCFG/MCFG.2": "modem_pr/mcfg/configs/mcfg_sw/mbn_sw.txt",
         "MCFG/MCFG.3": "modem_pr/mcfg/configs/mcfg_sw/mbn_sw.dig",
@@ -301,24 +345,29 @@ sources = [
     }),
 
     # ADSP
-    WindowsDriverFirmware("adsp/vendor", f"qcom/{PATH_PLATFORM}", "surfaceprox_subextadsp", [
+    WindowsDriverFirmware("adsp/vendor", "qcom/{platform}", "surfaceprox_subextadsp", [
         "qcadsp8180.mbn",
     ]),
     # TODO: ADSP directory?
 
     # CDSP
-    WindowsDriverFirmware("cdsp/vendor", f"qcom/{PATH_PLATFORM}", "surfaceprox_subextcdsp", [
+    WindowsDriverFirmware("cdsp/vendor", "qcom/{platform}", "surfaceprox_subextcdsp", [
         "qccdsp8180.mbn",
     ]),
     # TODO: CDSP directory?
 
     # MPSS
-    WindowsDriverFirmware("mpss/vendor", f"qcom/{PATH_PLATFORM}", "surfaceprox_subextmpss", [
+    WindowsDriverFirmware("mpss/vendor", "qcom/{platform}", "surfaceprox_subextmpss", [
         "qcmpss8180.mbn",
         "qcmpss8180_nm.mbn",
     ]),
-    WindowsDriverFirmware("mpss/library", f"qcom/{PATH_PLATFORM}", "surfaceprox_subextmpss", [
+    WindowsDriverFirmware("mpss/library", "qcom/{platform}", "surfaceprox_subextmpss", [
         "qdsp6m.qdb",
+    ]),
+
+    # SLPI (sensor DSP)
+    WindowsDriverFirmware("slpi/vendor", "qcom/{platform}", "surfaceprox_subextscss", [
+        "qcslpi8180.mbn",
     ]),
 ]
 
@@ -327,6 +376,7 @@ patches = [
     Patch('ath10k/board-2.bin', patch_ath10k_board),
     Patch('ath10k/firmware-5.bin', patch_ath10k_firmware),
     Patch('qca/bt', patch_qca_bt_symlinks),
+    Patch('qcom/legacy-symlink', patch_legacy_platform_symlink),
 ]
 
 
@@ -347,14 +397,19 @@ def main():
         print("Please do not run this script as root!")
         exit(1)
 
-    parser = argparse.ArgumentParser(description="Gather firmware files for Surface Pro X (SQ2)")
+    models = ", ".join(f"{k}: {v}" for k, v in MODELS.items())
+
+    parser = argparse.ArgumentParser(description="Gather firmware files for Surface Pro X")
     parser.add_argument("-w", "--windows", help="Windows root directory", required=True)
     parser.add_argument("-o", "--output", help="output directory", default="out")
+    parser.add_argument("-m", "--model", help=f"device model ({models})",
+                        choices=MODELS.keys(), default="carina")
     cli_args = parser.parse_args()
 
     args = types.SimpleNamespace()
     args.path_wdsfr = Path(cli_args.windows) / PATH_WDSFR
     args.path_out = Path(cli_args.output)
+    args.path_platform = PATH_PLATFORM.format(model=cli_args.model)
 
     log = Logger()
 
