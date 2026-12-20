@@ -30,7 +30,7 @@ PATH_VENUS = "venus-5.2"
 MODELS = {
     "cambria": "Surface Pro X (SQ1)",
     "carina": "Surface Pro X (SQ2)",
-    "caspar": "Surface Pro X (SQ2, Wi-Fi only)",
+    "caspar": "Surface Pro X (Wi-Fi only)",
 }
 
 PATH_WDSFR = "Windows/System32/DriverStore/FileRepository"
